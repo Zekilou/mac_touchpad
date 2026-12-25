@@ -68,7 +68,7 @@ final class TimelineModuleTemplatesTests: XCTestCase {
     // MARK: - v8 扁平图自动升级为模块化图
 
     /// 构造 v8 风格扁平图（参数散在根图，无 module）：验证 upgradeModularGraph 提取参数重建
-    private func makeV8FlatGraph() -> TimelineConfig {
+    private func makeV8FlatGraph() throws -> TimelineConfig {
         let td = NodeConfig(type: .touchData, x: 0, y: 0, title: "触控板数据")
         let transform = NodeConfig(type: .transform, params: NodeParams(transform: .delta), x: 200, y: 0, title: "变换")
         let quantize = NodeConfig(type: .quantize, params: NodeParams(stepNorm: 0.02, sensitivity: 1.0, triggerMode: .discrete),
@@ -87,16 +87,26 @@ final class TimelineModuleTemplatesTests: XCTestCase {
                      cmp("间隔内?", 0.3), cmp("保持够久?", 0.2),
                      NodeConfig(type: .haptic, params: NodeParams(waveform: 2, count: 1, intervalUs: 0, async: true),
                                 x: 200, y: 300, title: "进入震动")]
-        return TimelineConfig(trigger: .onFirstTap, nodes: nodes, edges: [
+        let legacy = TimelineConfig(trigger: .onFirstTap, nodes: nodes, edges: [
             Edge(from: PortID(nodeID: td.id, portName: "normY"), to: PortID(nodeID: transform.id, portName: "value")),
             Edge(from: PortID(nodeID: transform.id, portName: "result"), to: PortID(nodeID: quantize.id, portName: "value")),
             Edge(from: PortID(nodeID: quantize.id, portName: "tick"), to: PortID(nodeID: consume.id, portName: "data")),
         ], entryNodeIDs: [td.id, phaseVar.id, cursorVar.id])
+        func strip(_ value: Any) -> Any {
+            if let object = value as? [String: Any] {
+                return object.filter { $0.key != "role" }.mapValues { strip($0) }
+            }
+            if let array = value as? [Any] { return array.map { strip($0) } }
+            return value
+        }
+        let json = try JSONSerialization.jsonObject(with: JSONEncoder().encode(legacy))
+        return try JSONDecoder().decode(TimelineConfig.self,
+                                        from: JSONSerialization.data(withJSONObject: strip(json)))
     }
 
-    func testUpgradeV8FlatGraph_ToModularGraph() {
+    func testUpgradeV8FlatGraph_ToModularGraph() throws {
         var gesture = GestureConfig(name: "旧手势", regionID: UUID(), eventID: makeEvent().id,
-                                    timeline: makeV8FlatGraph())
+                                    timeline: try makeV8FlatGraph())
         gesture.upgradeModularGraph(events: [makeEvent()])
         let tl = gesture.timeline
         // 根图出现模块组（冻结已屏蔽 → 只有识别状态机）

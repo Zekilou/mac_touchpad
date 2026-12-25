@@ -167,7 +167,7 @@ struct GesturesDetail: View {
                     GestureTabView(config: $appDelegate.config,
                                   selectedGestureID: .constant(g.id))
                 } label: {
-                    Text(g.name)
+                    Text(g.displayName)
                 }
             }
         }
@@ -213,7 +213,7 @@ struct RegionsDetail: View {
                     RegionTabView(config: $appDelegate.config,
                                  selectedRegionID: .constant(r.id))
                 } label: {
-                    Text(r.name)
+                    Text(r.displayName)
                 }
             }
         }

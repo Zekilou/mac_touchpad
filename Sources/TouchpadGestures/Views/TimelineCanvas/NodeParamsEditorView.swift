@@ -118,7 +118,7 @@ struct NodeParamsEditorView: View {
                 set: { params = params.setting(key: key, $0) }
             )) {
                 ForEach(regions) { region in
-                    Text(region.name).tag(region.id)
+                    Text(region.displayName).tag(region.id)
                 }
             }
             .pickerStyle(.menu)

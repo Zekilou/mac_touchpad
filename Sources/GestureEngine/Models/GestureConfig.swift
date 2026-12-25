@@ -16,6 +16,8 @@ public struct GestureConfig: Codable, Identifiable, Equatable, Hashable {
     public let id: UUID
     /// 手势名 = 图的名字（UI 顶部 tab 显示）
     public var name: String
+    public var role: GestureRole
+    public var displayName: String { role.localizedLabel(name) }
 
     /// 旧 v3 顶层绑定（v4 迁移后置 nil；仅作解码回退，权威在图节点）
     public var regionID: UUID?
@@ -34,9 +36,11 @@ public struct GestureConfig: Codable, Identifiable, Equatable, Hashable {
                 regionID: UUID,
                 eventID: UUID,
                 timeline: TimelineConfig,
-                enabled: Bool = true) {
+                enabled: Bool = true,
+                role: GestureRole = .custom) {
         self.id = id
         self.name = name
+        self.role = role
         self.regionID = regionID
         self.eventID = eventID
         self.timeline = timeline
@@ -50,9 +54,11 @@ public struct GestureConfig: Codable, Identifiable, Equatable, Hashable {
                 eventID: UUID,
                 pipeline: LegacyPipelineConfig = LegacyPipelineConfig(),
                 event: EventConfig = .defaultVolume,
-                enabled: Bool = true) {
+                enabled: Bool = true,
+                role: GestureRole = .custom) {
         self.id = id
         self.name = name
+        self.role = role
         self.regionID = regionID
         self.eventID = eventID
         self.timeline = TimelineMigrator.migrate(pipeline: pipeline, event: event,
@@ -69,9 +75,11 @@ public struct GestureConfig: Codable, Identifiable, Equatable, Hashable {
                 event: EventConfig,
                 pressureThreshold: Float,
                 holdMinDuration: Double,
-                enabled: Bool = true) {
+                enabled: Bool = true,
+                role: GestureRole = .custom) {
         self.id = id
         self.name = name
+        self.role = role
         self.regionID = regionID
         self.eventID = eventID
         self.timeline = TimelineMigrator.migrate(pipeline: forcePipeline, event: event,
@@ -83,12 +91,13 @@ public struct GestureConfig: Codable, Identifiable, Equatable, Hashable {
 
     // MARK: - Codable（v3 timelines 数组 → 单图合并）
 
-    private enum CodingKeys: String, CodingKey { case id, name, regionID, eventID, timeline, timelines, enabled }
+    private enum CodingKeys: String, CodingKey { case id, name, regionID, eventID, timeline, timelines, enabled, role }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decode(UUID.self, forKey: .id)
         name = try c.decode(String.self, forKey: .name)
+        role = try c.decodeIfPresent(GestureRole.self, forKey: .role) ?? GestureRole.legacy(name: name)
         regionID = try c.decodeIfPresent(UUID.self, forKey: .regionID)
         eventID = try c.decodeIfPresent(UUID.self, forKey: .eventID)
         enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
@@ -107,6 +116,7 @@ public struct GestureConfig: Codable, Identifiable, Equatable, Hashable {
         var c = encoder.container(keyedBy: CodingKeys.self)
         try c.encode(id, forKey: .id)
         try c.encode(name, forKey: .name)
+        try c.encode(role, forKey: .role)
         try c.encodeIfPresent(regionID, forKey: .regionID)
         try c.encodeIfPresent(eventID, forKey: .eventID)
         try c.encode(enabled, forKey: .enabled)
@@ -215,6 +225,20 @@ public struct GestureConfig: Codable, Identifiable, Equatable, Hashable {
         refNode(of: .event)?.params.eventID ?? eventID
     }
 
+    /// Edit exactly the root binding that boundRegionID/boundEventID and the engine read.
+    /// Keep the existing graph's type/ordering authority rather than silently retargeting it.
+    public mutating func setBoundRegionID(_ id: UUID) {
+        if let i = timeline.nodes.firstIndex(where: { $0.type == .region }) {
+            timeline.nodes[i].params.regionID = id
+        } else { regionID = id }
+    }
+
+    public mutating func setBoundEventID(_ id: UUID) {
+        if let i = timeline.nodes.firstIndex(where: { $0.type == .event }) {
+            timeline.nodes[i].params.eventID = id
+        } else { eventID = id }
+    }
+
     /// 旧 v3 文件迁移：把顶层 regionID/eventID 补入图的 ref 节点（缺失时），并清空顶层字段。
     /// 之后图是唯一事实来源，保存的 JSON 不再含顶层绑定。
     public mutating func ensureBindingsInGraph() {
@@ -222,12 +246,12 @@ public struct GestureConfig: Codable, Identifiable, Equatable, Hashable {
         var didChange = false
         if let regionID, tl.firstNode(of: .region) == nil {
             tl.nodes.append(NodeConfig(type: .region, params: NodeParams(regionID: regionID),
-                                       x: 0, y: 0, title: "触发区域"))
+                                       x: 0, y: 0, title: "触发区域", role: .regionBinding))
             didChange = true
         }
         if let eventID, tl.firstNode(of: .event) == nil {
             tl.nodes.append(NodeConfig(type: .event, params: NodeParams(eventID: eventID),
-                                       x: 200, y: 0, title: "绑定事件"))
+                                       x: 200, y: 0, title: "绑定事件", role: .eventBinding))
             didChange = true
         }
         if didChange {
@@ -243,11 +267,11 @@ public struct GestureConfig: Codable, Identifiable, Equatable, Hashable {
         var signalSource = tickSignalSourcePort ?? .normY
         let transform = tl.firstNode(of: .transform)?.params.transform ?? .delta
         let q = tl.firstNode(of: .quantize)?.params
-        func threshold(_ title: String) -> Float? {
-            tl.nodes.first { $0.type == .compare && $0.title == title }?.params.threshold
+        func threshold(_ role: NodeRole) -> Float? {
+            tl.nodes.first { $0.hasRole(role) }?.params.threshold
         }
-        func haptic(_ title: String) -> HapticEvent {
-            guard let h = tl.nodes.first(where: { $0.type == .haptic && $0.title == title })?.params else {
+        func haptic(_ role: NodeRole) -> HapticEvent {
+            guard let h = tl.nodes.first(where: { $0.hasRole(role) })?.params else {
                 return HapticEvent(enabled: false, waveform: 4, count: 1, intervalUs: 0)
             }
             return HapticEvent(enabled: true, waveform: h.waveform ?? 0,
@@ -259,21 +283,21 @@ public struct GestureConfig: Codable, Identifiable, Equatable, Hashable {
             triggerMode: q?.triggerMode ?? .discrete,
             stepNorm: q?.stepNorm ?? 0.02,
             sensitivity: q?.sensitivity ?? 1.0,
-            hapticEnter: haptic("进入震动"),
-            hapticTick: haptic("刻度震动"),
-            hapticBoundary: haptic("边界震动"),
-            hapticExit: haptic("退出震动"),
+            hapticEnter: haptic(.hapticEnter),
+            hapticTick: haptic(.hapticTick),
+            hapticBoundary: haptic(.hapticBoundary),
+            hapticExit: haptic(.hapticExit),
             disassociateMouse: tl.nodes.contains { $0.type == .set && $0.params.key == "cursorLocked" }
                 || tl.nodes.contains { $0.type == .varRef && $0.params.key == "cursorLocked" },
-            tapMaxDuration: Double(threshold("按下超时?") ?? 0.20),
-            tapMaxDrift: threshold("漂移过大?") ?? 0.05,
-            tapMaxGap: Double(threshold("间隔内?") ?? threshold("间隔超时?") ?? 0.30),
-            holdMinDuration: Double(threshold("保持够久?") ?? 0.20))
+            tapMaxDuration: Double(threshold(.tapTimeout) ?? 0.20),
+            tapMaxDrift: threshold(.tapDrift) ?? 0.05,
+            tapMaxGap: Double(threshold(.tapGapWithin) ?? threshold(.tapGapTimeout) ?? 0.30),
+            holdMinDuration: Double(threshold(.tapHold) ?? 0.20))
     }
 
     /// **v8 升级**：图含 recognizer（状态机黑盒，v7 及更早）→ 从旧图提取参数重新迁移为状态机展开图。
     /// 提取源：recognizer 节点参数（识别时序）、touchData 出边（信号源）、transform/quantize 节点、
-    /// 按标题匹配的 haptic 节点、set(cursorLocked) 存在性（鼠标脱钩）。
+    /// 按 role 匹配的 haptic 节点、set(cursorLocked) 存在性（鼠标脱钩）。
     /// 用户配置不丢；旧黑盒节点不再执行（v8 状态机在图上）。
     public mutating func upgradeStateMachineGraph(events: [EventConfig]) {
         guard timeline.firstNode(of: .recognizer) != nil else { return }
@@ -289,9 +313,9 @@ public struct GestureConfig: Codable, Identifiable, Equatable, Hashable {
         }
         let transform = tl.firstNode(of: .transform)?.params.transform ?? .delta
         let q = tl.firstNode(of: .quantize)?.params
-        // 震动按标题匹配（v8 迁移器固定标题）
-        func haptic(_ title: String) -> HapticEvent {
-            guard let h = tl.nodes.first(where: { $0.type == .haptic && $0.title == title })?.params else {
+        // 震动按 role 匹配
+        func haptic(_ role: NodeRole) -> HapticEvent {
+            guard let h = tl.nodes.first(where: { $0.hasRole(role) })?.params else {
                 return HapticEvent(enabled: false, waveform: 4, count: 1, intervalUs: 0)
             }
             return HapticEvent(enabled: true, waveform: h.waveform ?? 0,
@@ -304,10 +328,10 @@ public struct GestureConfig: Codable, Identifiable, Equatable, Hashable {
             triggerMode: q?.triggerMode ?? .discrete,
             stepNorm: q?.stepNorm ?? 0.02,
             sensitivity: q?.sensitivity ?? 1.0,
-            hapticEnter: haptic("进入震动"),
-            hapticTick: haptic("刻度震动"),
-            hapticBoundary: haptic("边界震动"),
-            hapticExit: haptic("退出震动"),
+            hapticEnter: haptic(.hapticEnter),
+            hapticTick: haptic(.hapticTick),
+            hapticBoundary: haptic(.hapticBoundary),
+            hapticExit: haptic(.hapticExit),
             disassociateMouse: disassociate,
             tapMaxDuration: rec?.tapMaxDuration ?? 0.20,
             tapMaxDrift: rec?.tapMaxDrift ?? 0.05,
@@ -324,7 +348,7 @@ public struct GestureConfig: Codable, Identifiable, Equatable, Hashable {
     }
 
     /// **v9 升级**：v8 扁平展开图（varRef 在根图、无 module 组）→ 重新迁移为模块化图
-    /// （识别状态机/冻结管理封装成可折叠组）。参数从旧图提取：compare 标题匹配识别阈值、
+    /// （识别状态机/冻结管理封装成可折叠组）。参数从旧图提取：compare role 匹配识别阈值、
     /// touchData 出边推断信号源、transform/quantize 节点、haptic 标题匹配、cursorLocked 变量存在性。
     /// 用户配置不丢；旧扁平节点由迁移重建。
     public mutating func upgradeModularGraph(events: [EventConfig]) {
@@ -340,13 +364,13 @@ public struct GestureConfig: Codable, Identifiable, Equatable, Hashable {
         }
         let transform = tl.firstNode(of: .transform)?.params.transform ?? .delta
         let q = tl.firstNode(of: .quantize)?.params
-        // 识别阈值按标题匹配（v8 迁移器固定标题）
-        func threshold(_ title: String) -> Float? {
-            tl.nodes.first { $0.type == .compare && $0.title == title }?.params.threshold
+        // 识别阈值按 role 匹配
+        func threshold(_ role: NodeRole) -> Float? {
+            tl.nodes.first { $0.hasRole(role) }?.params.threshold
         }
-        // 震动按标题匹配（v8 迁移器固定标题）
-        func haptic(_ title: String) -> HapticEvent {
-            guard let h = tl.nodes.first(where: { $0.type == .haptic && $0.title == title })?.params else {
+        // 震动按 role 匹配
+        func haptic(_ role: NodeRole) -> HapticEvent {
+            guard let h = tl.nodes.first(where: { $0.hasRole(role) })?.params else {
                 return HapticEvent(enabled: false, waveform: 4, count: 1, intervalUs: 0)
             }
             return HapticEvent(enabled: true, waveform: h.waveform ?? 0,
@@ -358,15 +382,15 @@ public struct GestureConfig: Codable, Identifiable, Equatable, Hashable {
             triggerMode: q?.triggerMode ?? .discrete,
             stepNorm: q?.stepNorm ?? 0.02,
             sensitivity: q?.sensitivity ?? 1.0,
-            hapticEnter: haptic("进入震动"),
-            hapticTick: haptic("刻度震动"),
-            hapticBoundary: haptic("边界震动"),
-            hapticExit: haptic("退出震动"),
+            hapticEnter: haptic(.hapticEnter),
+            hapticTick: haptic(.hapticTick),
+            hapticBoundary: haptic(.hapticBoundary),
+            hapticExit: haptic(.hapticExit),
             disassociateMouse: tl.nodes.contains { $0.type == .varRef && $0.params.key == "cursorLocked" },
-            tapMaxDuration: Double(threshold("按下超时?") ?? 0.20),
-            tapMaxDrift: threshold("漂移过大?") ?? 0.05,
-            tapMaxGap: Double(threshold("间隔内?") ?? threshold("间隔超时?") ?? 0.30),
-            holdMinDuration: Double(threshold("保持够久?") ?? 0.20))
+            tapMaxDuration: Double(threshold(.tapTimeout) ?? 0.20),
+            tapMaxDrift: threshold(.tapDrift) ?? 0.05,
+            tapMaxGap: Double(threshold(.tapGapWithin) ?? threshold(.tapGapTimeout) ?? 0.30),
+            holdMinDuration: Double(threshold(.tapHold) ?? 0.20))
         let event = events.first { $0.id == boundEventID } ?? EventConfig.defaultVolume
         // 提升为局部常量：闭包内引用 self 会与 timeline 的写入产生独占访问冲突
         let regionID = boundRegionID
@@ -385,7 +409,7 @@ public struct GestureConfig: Codable, Identifiable, Equatable, Hashable {
     public mutating func upgradeBoundarySense(events: [EventConfig]) {
         let tl = timeline
         // Force 手势由 upgradeForcePress 专用升级（保留压力阈值/进入震动/buzz）——边界分流由迁移器一并移除
-        if tl.nodes.contains(where: { $0.type == .module && $0.title == "Force按压识别" }) { return }
+        if tl.nodes.contains(where: { $0.hasRole(.forceRecognizer) }) { return }
         guard tl.firstNode(of: .boundaryState) != nil else { return }
         let all = tl.allNodes
         // 信号源：touchData 出边第一个 SignalSource 字段端口
@@ -398,13 +422,13 @@ public struct GestureConfig: Codable, Identifiable, Equatable, Hashable {
         }
         let transform = all.first { $0.type == .transform }?.params.transform ?? .delta
         let q = all.first { $0.type == .quantize }?.params
-        // 识别阈值按标题匹配（模块化后 compare 在模块子图内，用递归 allNodes）
-        func threshold(_ title: String) -> Float? {
-            all.first { $0.type == .compare && $0.title == title }?.params.threshold
+        // 识别阈值按 role 匹配（模块化后 compare 在模块子图内，用递归 allNodes）
+        func threshold(_ role: NodeRole) -> Float? {
+            all.first { $0.hasRole(role) }?.params.threshold
         }
         // 震动按标题匹配（v8/v9 迁移器固定标题）
-        func haptic(_ title: String) -> HapticEvent {
-            guard let h = all.first(where: { $0.type == .haptic && $0.title == title })?.params else {
+        func haptic(_ role: NodeRole) -> HapticEvent {
+            guard let h = all.first(where: { $0.hasRole(role) })?.params else {
                 return HapticEvent(enabled: false, waveform: 4, count: 1, intervalUs: 0)
             }
             return HapticEvent(enabled: true, waveform: h.waveform ?? 0,
@@ -416,15 +440,15 @@ public struct GestureConfig: Codable, Identifiable, Equatable, Hashable {
             triggerMode: q?.triggerMode ?? .discrete,
             stepNorm: q?.stepNorm ?? 0.02,
             sensitivity: q?.sensitivity ?? 1.0,
-            hapticEnter: haptic("进入震动"),
-            hapticTick: haptic("刻度震动"),
-            hapticBoundary: haptic("边界震动"),
-            hapticExit: haptic("退出震动"),
+            hapticEnter: haptic(.hapticEnter),
+            hapticTick: haptic(.hapticTick),
+            hapticBoundary: haptic(.hapticBoundary),
+            hapticExit: haptic(.hapticExit),
             disassociateMouse: all.contains { $0.type == .varRef && $0.params.key == "cursorLocked" },
-            tapMaxDuration: Double(threshold("按下超时?") ?? 0.20),
-            tapMaxDrift: threshold("漂移过大?") ?? 0.05,
-            tapMaxGap: Double(threshold("间隔内?") ?? threshold("间隔超时?") ?? 0.30),
-            holdMinDuration: Double(threshold("保持够久?") ?? 0.20))
+            tapMaxDuration: Double(threshold(.tapTimeout) ?? 0.20),
+            tapMaxDrift: threshold(.tapDrift) ?? 0.05,
+            tapMaxGap: Double(threshold(.tapGapWithin) ?? threshold(.tapGapTimeout) ?? 0.30),
+            holdMinDuration: Double(threshold(.tapHold) ?? 0.20))
         let event = events.first { $0.id == boundEventID } ?? EventConfig.defaultVolume
         // 提升为局部常量：闭包内引用 self 会与 timeline 的写入产生独占访问冲突
         let regionID = boundRegionID
@@ -439,13 +463,13 @@ public struct GestureConfig: Codable, Identifiable, Equatable, Hashable {
     /// 历史结构：v10.14（pressure 来自 touchData、无 touching 条件）→ v10.15（pressure 来自 finger、无 T5）
     /// → v10.16a（T5 有、T4 无滞回）。
     /// 检测：子图缺 "lastTouchTime"（无 T5）/ pressure 边来自 finger / 缺 "压力不足?" 滞回阈值 / tick 信号源非 normY。
-    /// 参数保留：从子图 compare 标题匹配提取压力阈值/保持时长（用户可能已在画布调整）。
+    /// 参数保留：从子图 compare role 匹配提取压力阈值/保持时长（用户可能已在画布调整）。
     public mutating func upgradeForcePress(events: [EventConfig]) {
         let tl = timeline
-        guard let moduleNode = tl.nodes.first(where: { $0.type == .module && $0.title == "Force按压识别" }),
+        guard let moduleNode = tl.nodes.first(where: { $0.hasRole(.forceRecognizer) }),
               let sub = moduleNode.subgraph else { return }
         let hasLastTouch = sub.nodes.contains { $0.type == .varRef && $0.params.key == "lastTouchTime" }
-        let hasRelease = sub.nodes.contains { $0.type == .compare && $0.title == "压力不足?" }
+        let hasRelease = sub.nodes.contains { $0.hasRole(.forceReleasePressure) }
         // pressure 必须来自 finger（区域内用户手指）——touchData.pressure = touches.first 可能是手掌（zP 虚高 → 手掌轻放就触发）
         let pressureFromTouchData = tl.edges.contains { edge in
             edge.to.nodeID == moduleNode.id && edge.to.portName == "pressure"
@@ -466,7 +490,7 @@ public struct GestureConfig: Codable, Identifiable, Equatable, Hashable {
         //   ① 用户改用**自定义波形**时忽略预设 ID → 判定恒为真
         //   ② 用户**关闭**进入震动（节点被删）→ nil != 3 也判定为真
         // 修正：节点存在、且没有自定义波形引用、且预设 ID 非 3 —— 三者同时成立才算旧图。
-        let enterHaptic = tl.nodes.first { $0.type == .haptic && $0.title == "进入震动" }?.params
+        let enterHaptic = tl.nodes.first { $0.hasRole(.hapticEnter) }?.params
         let oldEnterWave: Bool = {
             guard let h = enterHaptic else { return false }   // 节点缺失 = 用户主动关闭，尊重之
             return h.customWaveformID == nil && h.waveform != 3
@@ -475,9 +499,9 @@ public struct GestureConfig: Codable, Identifiable, Equatable, Hashable {
         let hasBoundaryState = tl.firstNode(of: .boundaryState) != nil
         guard !hasLastTouch || pressureFromTouchData || !hasRelease || wrongTickSource
             || oldEnterWave || hasBoundaryState else { return }
-        // 参数保留（用户可能已调阈值）：子图 compare 标题匹配
-        let threshold = sub.nodes.first { $0.type == .compare && $0.title == "压力足够?" }?.params.threshold ?? 1.4
-        let hold = Double(sub.nodes.first { $0.type == .compare && $0.title == "按够久?" }?.params.threshold ?? 0.3)
+        // 参数保留（用户可能已调阈值）：子图 compare role 匹配
+        let threshold = sub.nodes.first { $0.hasRole(.forcePressure) }?.params.threshold ?? 1.4
+        let hold = Double(sub.nodes.first { $0.hasRole(.forceHold) }?.params.threshold ?? 0.3)
         let event = events.first { $0.id == boundEventID } ?? events.first ?? EventConfig.defaultVolume
         // Force 滑动调节信号恒为 normY（压力只做进入/退出判定）——误提取成 pressure 会导致按住抖动乱调；
         // 进入震动恒为 buzz（区分系统点击）
@@ -525,7 +549,7 @@ public struct GestureConfig: Codable, Identifiable, Equatable, Hashable {
     public var hapticNodes: [(label: String, params: NodeParams)] {
         timeline.nodes
             .filter { $0.type == .haptic }
-            .map { ($0.title ?? $0.type.displayName, $0.params) }
+            .map { ($0.displayTitle, $0.params) }
     }
 
     // MARK: - 类型校验
@@ -583,50 +607,60 @@ public struct GestureConfig: Codable, Identifiable, Equatable, Hashable {
 
     /// 是否 Force 手势（Force按压识别 模块）
     public var isForceGesture: Bool {
-        timeline.nodes.contains { $0.type == .module && $0.title == "Force按压识别" }
+        timeline.nodes.contains { $0.hasRole(.forceRecognizer) }
     }
 
     /// 识别参数（从 compare 节点读，含递归子图）
     public var recognizeParams: BasicRecognizeParams {
         let all = timeline.allNodes
-        func thr(_ title: String) -> Float? {
-            all.first { $0.type == .compare && $0.title == title }?.params.threshold
+        func thr(_ role: NodeRole) -> Float? {
+            all.first { $0.hasRole(role) }?.params.threshold
         }
         return BasicRecognizeParams(
-            tapMaxDuration: thr("按下超时?").map(Double.init),
-            tapMaxDrift: thr("漂移过大?"),
-            tapMaxGap: (thr("间隔内?") ?? thr("间隔超时?")).map(Double.init),
-            holdMinDuration: thr("保持够久?").map(Double.init),
-            pressureThreshold: thr("压力足够?"),
-            forceHold: thr("按够久?").map(Double.init))
+            tapMaxDuration: thr(.tapTimeout).map(Double.init),
+            tapMaxDrift: thr(.tapDrift),
+            tapMaxGap: (thr(.tapGapWithin) ?? thr(.tapGapTimeout)).map(Double.init),
+            holdMinDuration: thr(.tapHold).map(Double.init),
+            pressureThreshold: thr(.forcePressure),
+            forceHold: thr(.forceHold).map(Double.init))
     }
 
-    /// 递归更新节点参数（含模块子图）：类型 + 标题匹配 → mutate
+    /// Compatibility adapter for old callers: the argument is a legacy role label, not an editable node title.
     public mutating func updateNodeParams(_ type: NodeType, title: String,
                                           _ mutate: (inout NodeParams) -> Void) {
+        updateNodeParams(role: NodeRole.legacy(type: type, title: title), mutate)
+    }
+
+    public mutating func updateNodeParams(role: NodeRole, _ mutate: (inout NodeParams) -> Void) {
+        guard role != .custom else { return }
         var tl = timeline
-        updateParams(in: &tl, type: type, title: title, mutate: mutate)
+        updateParams(in: &tl, role: role, mutate: mutate)
         timeline = tl
     }
 
-    private func updateParams(in tl: inout TimelineConfig, type: NodeType, title: String,
+    private func updateParams(in tl: inout TimelineConfig, role: NodeRole,
                               mutate: (inout NodeParams) -> Void) {
         for i in tl.nodes.indices {
-            if tl.nodes[i].type == type && tl.nodes[i].title == title {
+            if tl.nodes[i].hasRole(role) {
                 var p = tl.nodes[i].params
                 mutate(&p)
                 tl.nodes[i].params = p
             }
             if var sub = tl.nodes[i].subgraph {
-                updateParams(in: &sub, type: type, title: title, mutate: mutate)
+                updateParams(in: &sub, role: role, mutate: mutate)
                 tl.nodes[i].subgraph = sub
             }
         }
     }
 
-    /// 写识别阈值（递归子图 compare 标题匹配）
+    /// 写识别阈值（递归子图 compare role 匹配）
     public mutating func setRecognizeThreshold(_ title: String, _ value: Float) {
-        updateNodeParams(.compare, title: title) { $0.threshold = value }
+        setRecognizeThreshold(NodeRole.legacy(type: .compare, title: title), value)
+    }
+
+    public mutating func setRecognizeThreshold(_ role: NodeRole, _ value: Float) {
+        guard role.supports(.compare) else { return }
+        updateNodeParams(role: role) { $0.threshold = value }
     }
 
     /// 写信号源：touchData → gate(保持中?).value 连线端口改 source
@@ -644,23 +678,29 @@ public struct GestureConfig: Codable, Identifiable, Equatable, Hashable {
 
     /// 写变换模式（transform 节点）
     public mutating func setTransformMode(_ mode: TransformMode) {
-        updateNodeParams(.transform, title: "变换") { $0.transform = mode }
+        updateNodeParams(role: .signalTransform) { $0.transform = mode }
     }
 
     /// 写量化参数（quantize 节点）
     public mutating func setQuantize(stepNorm: Float? = nil, triggerMode: TriggerMode? = nil,
                                      sensitivity: Float? = nil) {
-        updateNodeParams(.quantize, title: "量化") { p in
+        updateNodeParams(role: .signalQuantize) { p in
             if let s = stepNorm { p.stepNorm = s }
             if let t = triggerMode { p.triggerMode = t }
             if let s = sensitivity { p.sensitivity = s }
         }
     }
 
-    /// 写震动参数（根图 haptic 节点标题匹配）
+    /// 写震动参数（根图 haptic 节点 role 匹配）
     public mutating func setHaptic(_ title: String, waveform: Int32? = nil, count: Int? = nil,
                                    intervalUs: Int32? = nil) {
-        updateNodeParams(.haptic, title: title) { p in
+        setHaptic(NodeRole.legacy(type: .haptic, title: title), waveform: waveform, count: count, intervalUs: intervalUs)
+    }
+
+    public mutating func setHaptic(_ role: NodeRole, waveform: Int32? = nil, count: Int? = nil,
+                                   intervalUs: Int32? = nil) {
+        guard role.supports(.haptic) else { return }
+        updateNodeParams(role: role) { p in
             if let w = waveform { p.waveform = w }
             if let c = count { p.count = c }
             if let i = intervalUs { p.intervalUs = i }
@@ -669,26 +709,31 @@ public struct GestureConfig: Codable, Identifiable, Equatable, Hashable {
 
     /// 写自定义波形引用（nil = 回退到预设波形 waveform）
     public mutating func setHapticCustomWaveform(_ title: String, id: UUID?) {
-        updateNodeParams(.haptic, title: title) { $0.customWaveformID = id }
+        setHapticCustomWaveform(NodeRole.legacy(type: .haptic, title: title), id: id)
+    }
+
+    public mutating func setHapticCustomWaveform(_ role: NodeRole, id: UUID?) {
+        guard role.supports(.haptic) else { return }
+        updateNodeParams(role: role) { $0.customWaveformID = id }
     }
 
     // MARK: - 整图重建时的自定义波形保护
 
-    /// 收集图中所有 haptic 节点的自定义波形绑定（标题 → 波形 ID，递归子图）。
+    /// 收集图中所有 haptic 节点的自定义波形绑定（role → 波形 ID，递归子图）。
     ///
     /// 用途：v8~v10 的升级函数都是「整图重建」（TimelineMigrator 重新生成一张图），
     /// 用户后来绑定的自定义波形不在迁移器的参数模型里，重建后会丢失——
     /// 表现为「波形图变了但实际手感不变」。升级前后用本快照保存/恢复即可。
-    private var customWaveformBindings: [String: UUID] {
-        var result: [String: UUID] = [:]
+    private var customWaveformBindings: [NodeRole: UUID] {
+        var result: [NodeRole: UUID] = [:]
         Self.collectBindings(in: timeline, into: &result)
         return result
     }
 
-    private static func collectBindings(in tl: TimelineConfig, into result: inout [String: UUID]) {
+    private static func collectBindings(in tl: TimelineConfig, into result: inout [NodeRole: UUID]) {
         for n in tl.nodes {
-            if n.type == .haptic, let title = n.title, let id = n.params.customWaveformID {
-                result[title] = id
+            if n.type == .haptic, n.role.supports(.haptic), let id = n.params.customWaveformID {
+                result[n.role] = id
             }
             if let sub = n.subgraph {
                 collectBindings(in: sub, into: &result)
@@ -696,11 +741,11 @@ public struct GestureConfig: Codable, Identifiable, Equatable, Hashable {
         }
     }
 
-    /// 把快照中的自定义波形绑定写回当前图（按 haptic 标题匹配，递归子图）。
-    private mutating func restoreCustomWaveformBindings(_ bindings: [String: UUID]) {
+    /// 把快照中的自定义波形绑定写回当前图（按 haptic role 匹配，递归子图）。
+    private mutating func restoreCustomWaveformBindings(_ bindings: [NodeRole: UUID]) {
         guard !bindings.isEmpty else { return }
-        for (title, id) in bindings {
-            updateNodeParams(.haptic, title: title) { params in
+        for (role, id) in bindings {
+            updateNodeParams(role: role) { params in
                 // 仅在该节点尚未绑定自定义波形时恢复，避免覆盖用户在当前图里的新选择
                 if params.customWaveformID == nil {
                     params.customWaveformID = id

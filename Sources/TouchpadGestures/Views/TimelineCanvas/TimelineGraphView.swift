@@ -145,7 +145,7 @@ struct TimelineGraphView: View {
                             .font(.system(size: 8))
                             .foregroundStyle(.tertiary)
                         if let node = nodeAt(id) {
-                            crumb(label: node.title ?? node.type.displayName, index: i)
+                            crumb(label: node.displayTitle, index: i)
                         }
                     }
                 }
@@ -227,7 +227,8 @@ struct TimelineGraphView: View {
         let node = NodeConfig(type: type,
                               x: Double(col * 220),
                               y: Double(row * 120),
-                              subgraph: type == .module ? TimelineConfig(trigger: .onTick) : nil)
+                              subgraph: type == .module ? TimelineConfig(trigger: .onTick) : nil,
+                              role: .custom)
         t.nodes.append(node)
         t.entryNodeIDs.append(node.id)
         canvasBinding.wrappedValue = t

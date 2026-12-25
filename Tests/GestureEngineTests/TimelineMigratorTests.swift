@@ -9,6 +9,20 @@ final class TimelineMigratorTests: XCTestCase {
         NodeExecutors.resetRuntime()
     }
 
+    // Recreate pre-role wire bytes for historical fixtures, not a current custom node.
+    private func decodeBeforeRoles(_ graph: TimelineConfig) throws -> TimelineConfig {
+        func strip(_ value: Any) -> Any {
+            if let object = value as? [String: Any] {
+                return object.filter { $0.key != "role" }.mapValues { strip($0) }
+            }
+            if let array = value as? [Any] { return array.map { strip($0) } }
+            return value
+        }
+        let json = try JSONSerialization.jsonObject(with: JSONEncoder().encode(graph))
+        return try JSONDecoder().decode(TimelineConfig.self,
+                                        from: JSONSerialization.data(withJSONObject: strip(json)))
+    }
+
     /// 默认管线（v8 迁移输入，等价 v2 全默认）
     private func makePipeline() -> LegacyPipelineConfig {
         LegacyPipelineConfig()
@@ -205,7 +219,7 @@ final class TimelineMigratorTests: XCTestCase {
     // MARK: - v10.17 升级（旧边界分流 → 无分流）
 
     /// 构造旧结构图：含 boundaryState 的方向感知分流（v10.16 结构）+ 边界震动
-    private func makeLegacyBoundaryGraph() -> TimelineConfig {
+    private func makeLegacyBoundaryGraph() throws -> TimelineConfig {
         let td = NodeConfig(type: .touchData, x: 0, y: 0, title: "触控板数据")
         let transform = NodeConfig(type: .transform, params: NodeParams(transform: .delta), x: 200, y: 0, title: "变换")
         let quantize = NodeConfig(type: .quantize, params: NodeParams(stepNorm: 0.02, sensitivity: 1.0, triggerMode: .discrete),
@@ -230,17 +244,18 @@ final class TimelineMigratorTests: XCTestCase {
                                 x: 300, y: 300, title: "刻度震动"),
                      NodeConfig(type: .haptic, params: NodeParams(waveform: 2, count: 2, intervalUs: 50000, async: true),
                                 x: 400, y: 300, title: "边界震动")]
-        return TimelineConfig(trigger: .onFirstTap, nodes: nodes, edges: [
+        let legacy = TimelineConfig(trigger: .onFirstTap, nodes: nodes, edges: [
             Edge(from: PortID(nodeID: td.id, portName: "normY"), to: PortID(nodeID: transform.id, portName: "value")),
             Edge(from: PortID(nodeID: transform.id, portName: "result"), to: PortID(nodeID: quantize.id, portName: "value")),
             Edge(from: PortID(nodeID: quantize.id, portName: "tick"), to: PortID(nodeID: boundary.id, portName: "value")),
             Edge(from: PortID(nodeID: boundary.id, portName: "out2"), to: PortID(nodeID: consume.id, portName: "data")),
         ], entryNodeIDs: [td.id, cursorVar.id, boundaryState.id])
+        return try decodeBeforeRoles(legacy)
     }
 
-    func testUpgradeBoundarySplit_Removed() {
+    func testUpgradeBoundarySplit_Removed() throws {
         var gesture = GestureConfig(name: "旧边界", regionID: UUID(), eventID: makeEvent().id,
-                                    timeline: makeLegacyBoundaryGraph())
+                                    timeline: try makeLegacyBoundaryGraph())
         gesture.upgradeBoundarySense(events: [makeEvent()])
         let tl = gesture.timeline
         // 无分流结构：boundaryState 移除，quantize.tick → consume.data 直接
@@ -311,7 +326,7 @@ final class TimelineMigratorTests: XCTestCase {
 
     // MARK: - v8 升级（旧黑盒图 → 展开图）
 
-    func testUpgradeStateMachineGraph_ReplacesRecognizer() {
+    func testUpgradeStateMachineGraph_ReplacesRecognizer() throws {
         // 构造 v7 旧图：touchData + recognizer（黑盒）+ set(cursorLocked) + haptic（进入震动）
         let rec = NodeConfig(type: .recognizer, params: NodeParams(
             source: .normX, tapMaxDuration: 0.35, tapMaxDrift: 0.08, tapMaxGap: 0.5,
@@ -328,7 +343,7 @@ final class TimelineMigratorTests: XCTestCase {
                                 entryNodeIDs: [td.id])
         XCTAssertNotNil(v7.firstNode(of: .recognizer))
         var gesture = GestureConfig(name: "旧手势", regionID: UUID(), eventID: UUID(),
-                                    timeline: v7)
+                                    timeline: try decodeBeforeRoles(v7))
         gesture.upgradeStateMachineGraph(events: [makeEvent()])
         XCTAssertNil(gesture.timeline.firstNode(of: .recognizer), "黑盒识别器应被替换")
         XCTAssertNotNil(gesture.timeline.allNodes.first { $0.type == .varRef }, "展开图应有变量")

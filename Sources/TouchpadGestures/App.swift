@@ -176,13 +176,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, Obse
         switch currentEditingTab {
         case .gestures:
             guard let r = config.regions.first, let e = config.events.first else { return }
-            let g = GestureConfig(name: L10n.tr("新手势", "New Gesture"), regionID: r.id, eventID: e.id)
+            let g = GestureConfig(name: L10n.tr("新手势", "New Gesture"), regionID: r.id, eventID: e.id, role: .custom)
             config.gestures.append(g); selectedGestureID = g.id
         case .events:
             let e = EventConfig(name: L10n.tr("新事件", "New Event"), actionType: .volume, step: 0.0125, boundaryThreshold: 0.001)
             config.events.append(e); selectedEventID = e.id
         case .regions:
-            let r = RegionConfig(name: L10n.tr("新区域", "New Region"), xMin: 0.4, xMax: 0.6, yMin: 0.4, yMax: 0.6)
+            let r = RegionConfig(name: L10n.tr("新区域", "New Region"), xMin: 0.4, xMax: 0.6, yMin: 0.4, yMax: 0.6, role: .custom)
             config.regions.append(r); selectedRegionID = r.id
         case .morphology: break
         case .waveforms: break
@@ -242,7 +242,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, Obse
         guard let first = config.events.first(where: { $0.id != id }) else { return }
         // v4 起绑定在图节点（EventRef）——重绑定时更新图上节点参数，否则手势静默失效
         for i in 0..<config.gestures.count where config.gestures[i].boundEventID == id {
-            config.gestures[i].updateNodeParams(.event, title: "绑定事件") { $0.eventID = first.id }
+            config.gestures[i].setBoundEventID(first.id)
         }
         config.events.removeAll { $0.id == id }
         if selectedEventID == id { selectedEventID = first.id }
@@ -251,7 +251,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, Obse
     private func performRegionDelete(_ id: UUID) {
         guard let first = config.regions.first(where: { $0.id != id }) else { return }
         for i in 0..<config.gestures.count where config.gestures[i].boundRegionID == id {
-            config.gestures[i].updateNodeParams(.region, title: "触发区域") { $0.regionID = first.id }
+            config.gestures[i].setBoundRegionID(first.id)
         }
         config.regions.removeAll { $0.id == id }
         if selectedRegionID == id { selectedRegionID = first.id }
@@ -701,7 +701,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, Obse
             let eventOK = g.boundEventID.map { eventID in config.events.contains { $0.id == eventID } } ?? false
             // GraphEvaluator 构造失败（环/悬挂边）→ 引擎回退空执行器 → 该手势静默失效
             let graphOK = GraphEvaluator(timeline: g.timeline) != nil
-            return GestureHealth(id: g.id, name: g.name, enabled: g.enabled,
+            return GestureHealth(id: g.id, name: g.displayName, enabled: g.enabled,
                                  boundOK: regionOK && eventOK, graphOK: graphOK)
         }
     }

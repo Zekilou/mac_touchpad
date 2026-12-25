@@ -115,7 +115,7 @@ public enum ConfigStore {
         }
         // 先尝试 v3（当前格式）；旧 v3 文件顶层绑定补入图并保存（图成为唯一事实来源）
         if var cfg = try? JSONDecoder().decode(AppConfig.self, from: data) {
-            var didChange = false
+            var didChange = containsLegacyRoleRecords(data)
             // 尺寸过滤修复：旧默认 touchSizeMax=1.0 会过滤较重按压的手指（按压 size 可达 ~1.35）
             // → touching 随机 false → 双击保持中随机退出/误触发；低于 1.2 视为旧默认，提到 1.35
             if cfg.global.touchSizeMax < 1.2 {
@@ -149,9 +149,8 @@ public enum ConfigStore {
                     didChange = true
                 }
                 // v10.16 升级：旧 Force 图（pressure 来自 touchData，任意位置触发）→ finger.pressure 区域内 + touching 条件
-                if gesture.timeline.nodes.contains(where: { $0.type == .module && $0.title == "Force按压识别" }) {
+                if gesture.isForceGesture {
                     gesture.upgradeForcePress(events: cfg.events)
-                    didChange = true
                 }
                 gesture.ensureBindingsInGraph()
                 // H2：保证所有 module 节点有非空子图（缺失补空子图）——旧配置里 module
@@ -184,11 +183,12 @@ public enum ConfigStore {
             }
             // v10.14：Force 按压手势自动补齐（左/右边缘各一，压力保持进入——与双击手势共存，
             // 压力识别互不干扰：重按不会让双击手势进 holding，轻点不会让 Force 手势进 holding）
-            let forceSpecs: [(name: String, regionName: String, action: ActionType)] = [
-                ("左侧Force", "左边缘", .brightness), ("右侧Force", "右边缘", .volume),
+            let forceSpecs: [(name: String, role: GestureRole, region: RegionRole, action: ActionType)] = [
+                ("左侧Force", .leftForce, .left, .brightness),
+                ("右侧Force", .rightForce, .right, .volume),
             ]
-            for spec in forceSpecs where !cfg.gestures.contains(where: { $0.name == spec.name }) {
-                guard let region = cfg.regions.first(where: { $0.name == spec.regionName }),
+            for spec in forceSpecs where !cfg.gestures.contains(where: { $0.role == spec.role }) {
+                guard let region = cfg.regions.first(where: { $0.role == spec.region }),
                       let event = cfg.events.first(where: { $0.actionType == spec.action }) else {
                     fputs("[Config] Force 补齐跳过 \(spec.name)：region/action 未匹配\n", stderr)
                     continue
@@ -198,7 +198,7 @@ public enum ConfigStore {
                 forcePipeline.hapticEnter = HapticEvent(enabled: true, waveform: 3, count: 1, intervalUs: 0)
                 cfg.gestures.append(GestureConfig(name: spec.name, regionID: region.id, eventID: event.id,
                                                   forcePipeline: forcePipeline, event: event,
-                                                  pressureThreshold: 2.0, holdMinDuration: 0.3))
+                                                  pressureThreshold: 2.0, holdMinDuration: 0.3, role: spec.role))
                 fputs("[Config] 补齐 Force 手势：\(spec.name)\n", stderr)
                 didChange = true
             }
@@ -220,6 +220,27 @@ public enum ConfigStore {
         }
         quarantineCorruptConfig(reason: "v3/v2/v1 全部解码失败")
         return AppConfig()
+    }
+
+    /// Missing role fields are migrated once, including nested graphs and v3 timeline arrays.
+    /// Do not rewrite merely because a user changed a title or stored an unknown future role.
+    private static func containsLegacyRoleRecords(_ data: Data) -> Bool {
+        guard let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return false }
+        func missing(in graph: [String: Any]) -> Bool {
+            let nodes = graph["nodes"] as? [[String: Any]] ?? []
+            return nodes.contains { node in
+                node["role"] == nil || node["role"] is NSNull
+                    || ((node["subgraph"] as? [String: Any]).map { missing(in: $0) } ?? false)
+            }
+        }
+        let regions = root["regions"] as? [[String: Any]] ?? []
+        let gestures = root["gestures"] as? [[String: Any]] ?? []
+        return regions.contains { $0["role"] == nil || $0["role"] is NSNull }
+            || gestures.contains { gesture in
+                gesture["role"] == nil || gesture["role"] is NSNull
+                    || ((gesture["timeline"] as? [String: Any]).map { missing(in: $0) } ?? false)
+                    || ((gesture["timelines"] as? [[String: Any]])?.contains { missing(in: $0) } ?? false)
+            }
     }
 
     /// 把损坏的 config.json 隔离备份（绝不在原地丢弃用户数据）。
@@ -251,15 +272,17 @@ public enum ConfigStore {
 
     /// **v11 补齐**：上下边缘横向滑动 → 媒体进度（seek）。为旧配置补齐：
     /// seek 事件、上/下边缘区域、上边缘手势（启用）、下边缘手势（配置但不启用）。
-    /// 已有同名手势/区域/ActionType 时不重复添加。返回是否发生变更。
+    /// 已有同 role 手势/区域或 ActionType 时不重复添加。返回是否发生变更。
     @discardableResult
     static func ensureEdgeSeekGestures(_ cfg: inout AppConfig) -> Bool {
-        // 两个手势都已存在 → 无需补齐
-        guard !(cfg.gestures.contains { $0.name == "上边缘" }
-                && cfg.gestures.contains { $0.name == "下边缘" }) else { return false }
-        let regionNames = ["上边缘", "下边缘"]
+        // Existing default roles remain authoritative after their display names change.
+        guard !(cfg.gestures.contains { $0.role == .topSeek }
+                && cfg.gestures.contains { $0.role == .bottomSeek }) else { return false }
+        let regionSpecs: [(role: RegionRole, fallback: RegionConfig)] = [
+            (.top, .defaultTop), (.bottom, .defaultBottom),
+        ]
         var changed = false
-        // 1) seek 事件
+        // 1) seek event (ActionType is already semantic identity)
         var seek = cfg.events.first { $0.actionType == .seek }
         if seek == nil {
             seek = EventConfig.defaultSeek
@@ -267,29 +290,31 @@ public enum ConfigStore {
             fputs("[Config] 补齐媒体进度事件\n", stderr)
             changed = true
         }
-        // 2) 上/下边缘区域
-        var regions: [String: RegionConfig] = [:]
-        for name in regionNames {
-            if let existing = cfg.regions.first(where: { $0.name == name }) {
-                regions[name] = existing
+        // 2) default regions; names are presentation only
+        var regions: [RegionRole: RegionConfig] = [:]
+        for spec in regionSpecs {
+            if let existing = cfg.regions.first(where: { $0.role == spec.role }) {
+                regions[spec.role] = existing
                 continue
             }
-            let region = (name == "上边缘") ? RegionConfig.defaultTop : RegionConfig.defaultBottom
+            let fallback = spec.fallback
+            let region = cfg.regions.contains { $0.id == fallback.id }
+                ? RegionConfig(name: fallback.name, xMin: fallback.xMin, xMax: fallback.xMax,
+                               yMin: fallback.yMin, yMax: fallback.yMax, role: fallback.role)
+                : fallback
             cfg.regions.append(region)
-            regions[name] = region
-            fputs("[Config] 补齐区域：\(name)\n", stderr)
+            regions[spec.role] = region
             changed = true
         }
-        // 3) 手势：上边缘启用、下边缘不启用
-        let specs: [(name: String, region: String, enabled: Bool)] = [
-            ("上边缘", "上边缘", true), ("下边缘", "下边缘", false),
+        // 3) top active, bottom inactive by default
+        let specs: [(role: GestureRole, name: String, region: RegionRole, enabled: Bool)] = [
+            (.topSeek, "上边缘", .top, true), (.bottomSeek, "下边缘", .bottom, false),
         ]
-        for spec in specs where !cfg.gestures.contains(where: { $0.name == spec.name }) {
+        for spec in specs where !cfg.gestures.contains(where: { $0.role == spec.role }) {
             guard let region = regions[spec.region], let event = seek else { continue }
             cfg.gestures.append(GestureConfig(name: spec.name, regionID: region.id, eventID: event.id,
                                               pipeline: LegacyPipelineConfig(signalSource: .normX),
-                                              event: event, enabled: spec.enabled))
-            fputs("[Config] 补齐边缘手势：\(spec.name)\n", stderr)
+                                              event: event, enabled: spec.enabled, role: spec.role))
             changed = true
         }
         return changed
@@ -417,7 +442,8 @@ public enum ConfigStore {
                                  timeline: TimelineMigrator.migrate(pipeline: pipeline, event: event,
                                                                     regionID: g2.regionID, eventID: g2.eventID,
                                                                     touchSizeMin: v2.global.touchSizeMin,
-                                                                    touchSizeMax: v2.global.touchSizeMax))
+                                                                    touchSizeMax: v2.global.touchSizeMax),
+                                 role: GestureRole.legacy(name: g2.name))
         }
         return AppConfig(version: 3, global: v2.global, regions: v2.regions,
                          gestures: gestures, events: v2.events)
@@ -425,8 +451,8 @@ public enum ConfigStore {
 
     /// v1 → v3（经过 v2 语义中间层，一步生成图集）
     static func migrate(v1: V1Config) -> AppConfig {
-        let left = RegionConfig(name: "左边缘", xMin: 0, xMax: v1.edgeLeftThreshold, yMin: 0, yMax: 1)
-        let right = RegionConfig(name: "右边缘", xMin: v1.edgeRightThreshold, xMax: 1, yMin: 0, yMax: 1)
+        let left = RegionConfig(name: "左边缘", xMin: 0, xMax: v1.edgeLeftThreshold, yMin: 0, yMax: 1, role: .left)
+        let right = RegionConfig(name: "右边缘", xMin: v1.edgeRightThreshold, xMax: 1, yMin: 0, yMax: 1, role: .right)
         let volume = EventConfig(name: "音量", actionType: .volume, step: v1.volumeStep, boundaryThreshold: v1.boundaryThreshold)
         let brightness = EventConfig(name: "亮度", actionType: .brightness, step: v1.brightnessStep, boundaryThreshold: v1.boundaryThreshold)
         let global = GlobalSettings(frameRateLimit: v1.frameRateLimit, touchSizeMin: v1.touchSizeMin, touchSizeMax: v1.touchSizeMax)
@@ -450,12 +476,12 @@ public enum ConfigStore {
                                         timeline: TimelineMigrator.migrate(pipeline: leftPipeline, event: brightness,
                                                                            regionID: left.id, eventID: brightness.id,
                                                                            touchSizeMin: global.touchSizeMin,
-                                                                           touchSizeMax: global.touchSizeMax))
+                                                                           touchSizeMax: global.touchSizeMax), role: .leftTap)
         let rightGesture = GestureConfig(name: "右侧", regionID: right.id, eventID: volume.id,
                                          timeline: TimelineMigrator.migrate(pipeline: rightPipeline, event: volume,
                                                                             regionID: right.id, eventID: volume.id,
                                                                             touchSizeMin: global.touchSizeMin,
-                                                                            touchSizeMax: global.touchSizeMax))
+                                                                            touchSizeMax: global.touchSizeMax), role: .rightTap)
         return AppConfig(version: 3, global: global, regions: [left, right],
                          gestures: [leftGesture, rightGesture], events: [volume, brightness])
     }

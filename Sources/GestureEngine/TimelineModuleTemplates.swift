@@ -49,7 +49,7 @@ public enum TimelineModuleTemplates {
         let drift = g.node(.arith, NodeParams(arithOp: .add), x: 470, y: 350, title: "漂移")
         g.edge(dx, "result", drift, "a")
         g.edge(dy, "result", drift, "b")
-        let driftTooBig = g.node(.compare, NodeParams(comparator: .gt, threshold: tapMaxDrift), x: 560, y: 350, title: "漂移过大?")
+        let driftTooBig = g.node(.compare, NodeParams(comparator: .gt, threshold: tapMaxDrift), x: 560, y: 350, title: "漂移过大?", role: .tapDrift)
         g.edge(drift, "result", driftTooBig, "a")
         let notDrift = g.node(.not, x: 650, y: 350, title: "未漂移")
         g.edge(driftTooBig, "result", notDrift, "value")
@@ -64,13 +64,13 @@ public enum TimelineModuleTemplates {
         g.edge(touchingIn, "value", notTouching, "value")
 
         // 时长阈值
-        let durationCmp = g.node(.compare, NodeParams(comparator: .gt, threshold: Float(tapMaxDuration)), x: 560, y: 460, title: "按下超时?")
+        let durationCmp = g.node(.compare, NodeParams(comparator: .gt, threshold: Float(tapMaxDuration)), x: 560, y: 460, title: "按下超时?", role: .tapTimeout)
         g.edge(firstDownElapsed, "result", durationCmp, "a")
-        let gapCmp = g.node(.compare, NodeParams(comparator: .lt, threshold: Float(tapMaxGap)), x: 560, y: 520, title: "间隔内?")
+        let gapCmp = g.node(.compare, NodeParams(comparator: .lt, threshold: Float(tapMaxGap)), x: 560, y: 520, title: "间隔内?", role: .tapGapWithin)
         g.edge(gapElapsed, "result", gapCmp, "a")
-        let gapTimeout = g.node(.compare, NodeParams(comparator: .gt, threshold: Float(tapMaxGap)), x: 560, y: 580, title: "间隔超时?")
+        let gapTimeout = g.node(.compare, NodeParams(comparator: .gt, threshold: Float(tapMaxGap)), x: 560, y: 580, title: "间隔超时?", role: .tapGapTimeout)
         g.edge(gapElapsed, "result", gapTimeout, "a")
-        let holdCmp = g.node(.compare, NodeParams(comparator: .gt, threshold: Float(holdMinDuration)), x: 560, y: 640, title: "保持够久?")
+        let holdCmp = g.node(.compare, NodeParams(comparator: .gt, threshold: Float(holdMinDuration)), x: 560, y: 640, title: "保持够久?", role: .tapHold)
         g.edge(holdElapsed, "result", holdCmp, "a")
 
         // 10 条转移链（状态变量只留在模块内）
@@ -140,7 +140,7 @@ public enum TimelineModuleTemplates {
                      ("now", .float, false)],
             outputs: [("phase", .int), ("holdingPulse", .unit), ("exitPulse", .unit)],
             note: "轻点识别状态机：按下/抬起/漂移/计时判断，输出状态与进入/退出保持脉冲",
-            title: "识别状态机",
+            title: "识别状态机", role: .tapRecognizer,
             subgraph: TimelineConfig(trigger: .onFirstTap, nodes: g.nodes, edges: g.edges,
                                      entryNodeIDs: g.entryCandidates))
     }
@@ -262,13 +262,13 @@ public enum TimelineModuleTemplates {
         let nowIn = inConn(g, "now", y: 180)
 
         // 压力是否足够（zPressure >= 阈值；原始压力，任何位置手指）
-        let high = g.node(.compare, NodeParams(comparator: .gte, threshold: pressureThreshold), x: 300, y: 40, title: "压力足够?")
+        let high = g.node(.compare, NodeParams(comparator: .gte, threshold: pressureThreshold), x: 300, y: 40, title: "压力足够?", role: .forcePressure)
         g.edge(pressureIn, "value", high, "a")
         let notHigh = g.node(.not, x: 380, y: 40, title: "压力不足")
         g.edge(high, "result", notHigh, "value")
         // 退出阈值（迟滞 hysteresis：低于 进入阈值-0.3 才退出——按住时力度波动不会反复进出 holding）
         let low = g.node(.compare, NodeParams(comparator: .lt, threshold: pressureThreshold - 0.3),
-                         x: 300, y: 480, title: "压力不足?")
+                         x: 300, y: 480, title: "压力不足?", role: .forceReleasePressure)
         g.edge(pressureIn, "value", low, "a")
         let notPrevHigh = g.node(.not, x: 300, y: 160, title: "非上次高压")
         g.edge(prevHighVar, "value", notPrevHigh, "value")
@@ -277,7 +277,7 @@ public enum TimelineModuleTemplates {
         g.edge(nowIn, "value", held, "a")
         g.edge(pressStartVar, "value", held, "b")
         let heldCmp = g.node(.compare, NodeParams(comparator: .gt, threshold: Float(holdMinDuration)),
-                             x: 380, y: 240, title: "按够久?")
+                             x: 380, y: 240, title: "按够久?", role: .forceHold)
         g.edge(held, "result", heldCmp, "a")
 
         // 区域离开检测：touching（区域内手指存在）时每帧写 lastTouchTime=now；
@@ -293,7 +293,7 @@ public enum TimelineModuleTemplates {
         let leaveDur = g.node(.arith, NodeParams(arithOp: .sub), x: 380, y: 410, title: "离开时长")
         g.edge(nowIn, "value", leaveDur, "a")
         g.edge(lastTouchVar, "value", leaveDur, "b")
-        let leaveCmp = g.node(.compare, NodeParams(comparator: .gt, threshold: 0.1), x: 460, y: 410, title: "离开够久?")
+        let leaveCmp = g.node(.compare, NodeParams(comparator: .gt, threshold: 0.1), x: 460, y: 410, title: "离开够久?", role: .forceLeaveDelay)
         g.edge(leaveDur, "result", leaveCmp, "a")
 
         let trueConst = TimelineMigrator.makeBool(g, true, x: 420, y: 80, title: "真")
@@ -346,7 +346,7 @@ public enum TimelineModuleTemplates {
             inputs: [("pressure", .float, false), ("touching", .bool, false), ("now", .float, false)],
             outputs: [("phase", .int), ("holdingPulse", .unit), ("exitPulse", .unit)],
             note: "Force 按压保持：区域内+压力≥阈值持续 holdMinDuration 进入调节；压力不足或滑出区域即退出（全程保持压力才能滑动）",
-            title: "Force按压识别",
+            title: "Force按压识别", role: .forceRecognizer,
             subgraph: TimelineConfig(trigger: .onFirstTap, nodes: g.nodes, edges: g.edges,
                                      entryNodeIDs: g.entryCandidates))
     }
@@ -371,7 +371,7 @@ public enum TimelineModuleTemplates {
         let driftSum = g.node(.arith, NodeParams(arithOp: .add), x: 380, y: 30, title: "漂移")
         g.edge(dx, "result", driftSum, "a")
         g.edge(dy, "result", driftSum, "b")
-        let tooBig = g.node(.compare, NodeParams(comparator: .gt, threshold: tapMaxDrift), x: 470, y: 30, title: "漂移过大?")
+        let tooBig = g.node(.compare, NodeParams(comparator: .gt, threshold: tapMaxDrift), x: 470, y: 30, title: "漂移过大?", role: .tapDrift)
         g.edge(driftSum, "result", tooBig, "a")
         let driftOut = outConn(g, "drift", y: 30)
         g.edge(driftSum, "result", driftOut, "value")
@@ -392,12 +392,12 @@ public enum TimelineModuleTemplates {
 
     /// 组装模块节点：端口声明 + 备注 + 子图（inputs 三元组 = 名称/类型/是否写类端口）
     private static func makeModule(inputs: [(String, SocketType, Bool)], outputs: [(String, SocketType)],
-                                   note: String, title: String, subgraph: TimelineConfig) -> NodeConfig {
+                                   note: String, title: String, role: NodeRole = .custom, subgraph: TimelineConfig) -> NodeConfig {
         NodeConfig(type: .module,
                    params: NodeParams(moduleInputs: inputs.map { ModulePort(name: $0.0, type: $0.1, isWrite: $0.2) },
                                       moduleOutputs: outputs.map { ModulePort(name: $0.0, type: $0.1) },
                                       note: note),
-                   x: 0, y: 0, title: title, subgraph: subgraph)
+                   x: 0, y: 0, title: title, subgraph: subgraph, role: role)
     }
 
     /// 子图输入连接器：组输入口子（输出注入值）
