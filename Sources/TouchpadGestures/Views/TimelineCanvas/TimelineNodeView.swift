@@ -205,7 +205,7 @@ struct TimelineNodeView: View {
                 Image(systemName: node.type.symbolName)
                     .font(.system(size: 12))
                     .foregroundStyle(node.type.tintColor)
-                Text(node.title ?? node.type.displayName)
+                Text(node.displayTitle)
                     .font(.caption.bold())
                     .lineLimit(1)
                 Spacer(minLength: 0)

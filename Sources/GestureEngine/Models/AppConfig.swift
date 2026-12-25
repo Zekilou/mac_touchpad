@@ -29,14 +29,14 @@ public struct AppConfig: Codable, Equatable {
         let horizontal = LegacyPipelineConfig(signalSource: .normX)
         self.gestures = [
             GestureConfig(name: "左侧", regionID: left.id, eventID: brightness.id,
-                          pipeline: LegacyPipelineConfig(), event: brightness),
+                          pipeline: LegacyPipelineConfig(), event: brightness, role: .leftTap),
             GestureConfig(name: "右侧", regionID: right.id, eventID: volume.id,
-                          pipeline: LegacyPipelineConfig(), event: volume),
+                          pipeline: LegacyPipelineConfig(), event: volume, role: .rightTap),
             GestureConfig(name: "上边缘", regionID: top.id, eventID: seek.id,
-                          pipeline: horizontal, event: seek),
+                          pipeline: horizontal, event: seek, role: .topSeek),
             // 下边缘：默认配置但不启用（预留）
             GestureConfig(name: "下边缘", regionID: bottom.id, eventID: seek.id,
-                          pipeline: horizontal, event: seek, enabled: false),
+                          pipeline: horizontal, event: seek, enabled: false, role: .bottomSeek),
         ]
     }
 

@@ -84,8 +84,8 @@ public enum TimelineMigrator {
 
         @discardableResult
         func node(_ type: NodeType, _ params: NodeParams = NodeParams(),
-                  x: Double, y: Double, title: String, isEntry: Bool = false) -> UUID {
-            let n = NodeConfig(type: type, params: params, x: x, y: y, title: title)
+                  x: Double, y: Double, title: String, isEntry: Bool = false, role: NodeRole = .custom) -> UUID {
+            let n = NodeConfig(type: type, params: params, x: x, y: y, title: title, role: role)
             nodes.append(n)
             if isEntry { entryCandidates.append(n.id) }
             return n.id
@@ -122,10 +122,10 @@ public enum TimelineMigrator {
         let touchData = g.node(.touchData, x: -1180, y: 0, title: "触控板数据", isEntry: true)
         let regionNode: UUID?
         if let regionID {
-            regionNode = g.node(.region, NodeParams(regionID: regionID), x: -1180, y: 120, title: "触发区域")
+            regionNode = g.node(.region, NodeParams(regionID: regionID), x: -1180, y: 120, title: "触发区域", role: .regionBinding)
         } else { regionNode = nil }
         if let eventID {
-            g.node(.event, NodeParams(eventID: eventID), x: -1180, y: 200, title: "绑定事件")
+            g.node(.event, NodeParams(eventID: eventID), x: -1180, y: 200, title: "绑定事件", role: .eventBinding)
         }
         let finger = g.node(.finger, NodeParams(touchSizeMin: touchSizeMin, touchSizeMax: touchSizeMax),
                             x: -1000, y: 0, title: "手指事件")
@@ -165,14 +165,14 @@ public enum TimelineMigrator {
             let hapticID = g.node(.haptic,
                 NodeParams(waveform: p.hapticEnter.waveform, count: p.hapticEnter.count,
                            intervalUs: p.hapticEnter.intervalUs, async: true),
-                x: -200, y: 40, title: "进入震动")
+                x: -200, y: 40, title: "进入震动", role: .hapticEnter)
             g.edge(smHoldingPulse.nodeID, smHoldingPulse.portName, hapticID, "trigger")
         }
         if p.hapticExit.enabled {
             let hapticID = g.node(.haptic,
                 NodeParams(waveform: p.hapticExit.waveform, count: p.hapticExit.count,
                            intervalUs: p.hapticExit.intervalUs, async: true),
-                x: -200, y: 140, title: "退出震动")
+                x: -200, y: 140, title: "退出震动", role: .hapticExit)
             g.edge(smExitPulse.nodeID, smExitPulse.portName, hapticID, "trigger")
         }
         if p.disassociateMouse {
@@ -223,11 +223,11 @@ public enum TimelineMigrator {
         let gate = g.node(.branch, x: -140, y: 0, title: "保持中?")
         g.edge(tickActive.nodeID, tickActive.portName, gate, "cond")
         g.edge(signalPort.nodeID, signalPort.portName, gate, "value")
-        let transform = g.node(.transform, NodeParams(transform: p.transformMode), x: -40, y: 0, title: "变换")
+        let transform = g.node(.transform, NodeParams(transform: p.transformMode), x: -40, y: 0, title: "变换", role: .signalTransform)
         g.edge(gate, "out1", transform, "value")
         let quantize = g.node(.quantize,
             NodeParams(stepNorm: p.stepNorm, sensitivity: p.sensitivity, triggerMode: p.triggerMode),
-            x: 60, y: 0, title: "量化")
+            x: 60, y: 0, title: "量化", role: .signalQuantize)
         g.edge(transform, "result", quantize, "value")
 
         // quantize.tick → consume 直接执行调节（无边界分流）+ tick 震动
@@ -239,7 +239,7 @@ public enum TimelineMigrator {
             let hapticID = g.node(.haptic,
                 NodeParams(waveform: p.hapticTick.waveform, count: p.hapticTick.count,
                            intervalUs: p.hapticTick.intervalUs, async: true),
-                x: 260, y: 0, title: "刻度震动")
+                x: 260, y: 0, title: "刻度震动", role: .hapticTick)
             g.edge(consume, "result", hapticID, "trigger")
         }
 
@@ -262,7 +262,7 @@ public enum TimelineMigrator {
         let touchData = g.node(.touchData, x: -600, y: 0, title: "触控板数据", isEntry: true)
         var regionNode: UUID?
         if let regionID {
-            regionNode = g.node(.region, NodeParams(regionID: regionID), x: -600, y: 100, title: "触发区域")
+            regionNode = g.node(.region, NodeParams(regionID: regionID), x: -600, y: 100, title: "触发区域", role: .regionBinding)
         }
         let finger = g.node(.finger, NodeParams(touchSizeMin: touchSizeMin, touchSizeMax: touchSizeMax),
                             x: -420, y: 0, title: "手指事件")
@@ -296,12 +296,12 @@ public enum TimelineMigrator {
         let gate = g.node(.branch, x: -240, y: 0, title: "手指接触?")
         g.edge(finger, "present", gate, "cond")
         g.edge(touchData, src.rawValue, gate, "value")
-        let transform = g.node(.transform, NodeParams(transform: pipeline.transformMode), x: -80, y: 0, title: "变换")
+        let transform = g.node(.transform, NodeParams(transform: pipeline.transformMode), x: -80, y: 0, title: "变换", role: .signalTransform)
         g.edge(gate, "out1", transform, "value")
         let quantize = g.node(.quantize,
             NodeParams(stepNorm: pipeline.stepNorm, sensitivity: pipeline.sensitivity,
                        triggerMode: pipeline.triggerMode),
-            x: 40, y: 0, title: "量化")
+            x: 40, y: 0, title: "量化", role: .signalQuantize)
         g.edge(transform, "result", quantize, "value")
         let consume = g.node(.consume,
             NodeParams(action: event.actionType, method: event.executionMethod, step: event.step),
@@ -311,7 +311,7 @@ public enum TimelineMigrator {
             let hapticID = g.node(.haptic,
                 NodeParams(waveform: pipeline.hapticTick.waveform, count: pipeline.hapticTick.count,
                            intervalUs: pipeline.hapticTick.intervalUs, async: true),
-                x: 260, y: 0, title: "刻度震动")
+                x: 260, y: 0, title: "刻度震动", role: .hapticTick)
             g.edge(consume, "result", hapticID, "trigger")
         }
 

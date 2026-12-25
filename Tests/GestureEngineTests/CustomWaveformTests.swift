@@ -313,10 +313,7 @@ extension CustomWaveformTests {
             forcePipeline: LegacyPipelineConfig(), event: EventConfig.defaultVolume,
             pressureThreshold: 1.4, holdMinDuration: 0.3)
         // 模拟用户把"进入震动"改成自定义波形
-        gesture.timeline.nodes.append(
-            NodeConfig(type: .haptic,
-                       params: NodeParams(waveform: 3, customWaveformID: wfID),
-                       title: "进入震动"))
+        gesture.setHapticCustomWaveform(.hapticEnter, id: wfID)
 
         var cfg = AppConfig()
         cfg.customWaveforms = [CustomWaveform(id: wfID, name: "我的波形")]

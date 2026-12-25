@@ -339,13 +339,29 @@ extension TimelineConfig {
     public func pasteClip(_ nodes: [NodeConfig], _ edges: [Edge], dx: Double, dy: Double)
         -> (nodes: [NodeConfig], edges: [Edge]) {
         let idMap = Dictionary(nodes.map { ($0.id, UUID()) }, uniquingKeysWith: { a, _ in a })
-        let newNodes = nodes.map { n in
-            NodeConfig(id: idMap[n.id]!,
+        // The semantic owner must not be duplicated by a canvas copy. Retain roles
+        // when importing into a graph without that role, otherwise mark the copy custom.
+        var occupied = Set(allNodes.filter { $0.role != .custom }.map(\.role))
+        func copiedRole(_ role: NodeRole) -> NodeRole {
+            guard role != .custom, occupied.insert(role).inserted else { return .custom }
+            return role
+        }
+        func copiedSubgraph(_ graph: TimelineConfig) -> TimelineConfig {
+            var copy = graph
+            for i in copy.nodes.indices {
+                copy.nodes[i].role = copiedRole(copy.nodes[i].role)
+                if let sub = copy.nodes[i].subgraph { copy.nodes[i].subgraph = copiedSubgraph(sub) }
+            }
+            return copy
+        }
+        let newNodes = nodes.map { n -> NodeConfig in
+            let role = copiedRole(n.role)
+            return NodeConfig(id: idMap[n.id]!,
                        type: n.type,
                        params: n.params,
                        x: n.x + dx, y: n.y + dy,
                        title: n.title,
-                       subgraph: n.subgraph)
+                       subgraph: n.subgraph.map { copiedSubgraph($0) }, role: role)
         }
         let newEdges = edges.map { e in
             Edge(from: PortID(nodeID: idMap[e.from.nodeID]!, portName: e.from.portName),

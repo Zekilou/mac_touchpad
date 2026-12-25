@@ -511,6 +511,10 @@ public struct NodeConfig: Codable, Identifiable, Hashable {
     public var x: Double
     public var y: Double
     public var title: String?
+    public var role: NodeRole
+    /// Render only built-in labels in the active language; retain custom names verbatim.
+    public var displayTitle: String { role.localizedLabel(title ?? type.displayName, type: type) }
+    public func hasRole(_ value: NodeRole) -> Bool { role == value && value.supports(type) }
     /// 内嵌子图（嵌套画布，P6 预留）：非 nil 时执行器递归运行子图，替代默认实现
     public var subgraph: TimelineConfig?
 
@@ -519,14 +523,30 @@ public struct NodeConfig: Codable, Identifiable, Hashable {
                 params: NodeParams = NodeParams(),
                 x: Double = 0, y: Double = 0,
                 title: String? = nil,
-                subgraph: TimelineConfig? = nil) {
+                subgraph: TimelineConfig? = nil,
+                role: NodeRole = .custom) {
         self.id = id
         self.type = type
         self.params = params
         self.x = x
         self.y = y
         self.title = title
+        self.role = role
         self.subgraph = subgraph
+    }
+
+    private enum CodingKeys: String, CodingKey { case id, type, params, x, y, title, subgraph, role }
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(UUID.self, forKey: .id)
+        type = try c.decode(NodeType.self, forKey: .type)
+        params = try c.decode(NodeParams.self, forKey: .params)
+        x = try c.decode(Double.self, forKey: .x)
+        y = try c.decode(Double.self, forKey: .y)
+        title = try c.decodeIfPresent(String.self, forKey: .title)
+        subgraph = try c.decodeIfPresent(TimelineConfig.self, forKey: .subgraph)
+        // A persisted custom/unknown role is authoritative. Never fall back to name after migration.
+        role = try c.decodeIfPresent(NodeRole.self, forKey: .role) ?? NodeRole.legacy(type: type, title: title)
     }
 }
 
@@ -568,6 +588,11 @@ public struct TimelineConfig: Codable, Identifiable, Hashable {
     /// 便捷：取某类型的第一个节点（仅当前层；含子图用 allNodes）
     public func firstNode(of type: NodeType) -> NodeConfig? {
         nodes.first { $0.type == type }
+    }
+
+    /// Selects the semantic owner at this graph level, not the first node sharing a type/title.
+    public func firstNode(role: NodeRole) -> NodeConfig? {
+        nodes.first { $0.hasRole(role) }
     }
 
     /// 递归收集全部节点（含模块 subgraph 内节点）——折叠模块内部也能被遍历
